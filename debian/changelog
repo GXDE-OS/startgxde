@@ -1,3 +1,11 @@
+startgxde (4.0.21) unstable; urgency=medium
+
+  * X11 会话显示名称改为 GXDE x11（原 GXDE）
+  * startdde 导出的 XDG_CURRENT_DESKTOP 改为 GXDE（原 Deepin）；
+    同时更新 Arch PKGBUILD 版本
+
+ -- shenmo <shenmo@spark-app.store>  Sun, 29 Nov 2026 12:30:00 +0800
+
 startgxde (4.0.20) UNRELEASED; urgency=medium
   * 修复fd泄露的问题
  -- CharOfString <root@charofstring.cc>  Wed, 25 Nov 2026 09:47:22 -0600

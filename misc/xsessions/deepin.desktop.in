@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=GXDE
+Name=GXDE x11
 Comment=GX Desktop Environment
 Exec=@PREFIX@/bin/startdde
 TryExec=@PREFIX@/bin/startdde

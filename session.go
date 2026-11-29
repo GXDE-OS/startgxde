@@ -510,7 +510,7 @@ func setupEnvironments() {
 
 	// Fixed: Set `GNOME_DESKTOP_SESSION_ID` to cheat `xdg-open`
 	envVars["GNOME_DESKTOP_SESSION_ID"] = "this-is-deprecated"
-	envVars["XDG_CURRENT_DESKTOP"] = "Deepin"
+	envVars["XDG_CURRENT_DESKTOP"] = "GXDE"
 
 	scaleFactor := 1.0
 	if globalXSManager != nil {
