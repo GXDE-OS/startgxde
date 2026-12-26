@@ -1,3 +1,10 @@
+startgxde (4.0.22) UNRELEASED; urgency=medium
+
+  * chore(debian): 取消 Recommends 中的 lightdm
+  * chore(arch): 取消 optdepends 中的 lightdm
+
+ -- gfdgd_xi <3025613752@qq.com>  Sat, 26 Dec 2026 10:08:53 +0800
+
 startgxde (4.0.21) unstable; urgency=medium
 
   * X11 会话显示名称改为 GXDE x11（原 GXDE）
