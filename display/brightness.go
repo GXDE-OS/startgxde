@@ -23,9 +23,183 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+
+	dbus1 "pkg.deepin.io/lib/dbus1"
 
 	"pkg.deepin.io/dde/startdde/display/brightness"
 )
+
+const (
+	wlcomScreenService = "top.gxde.Wlcom.Screen"
+	wlcomScreenPath    = "/top/gxde/Wlcom/Screen"
+	wlcomScreenIface   = "top.gxde.Wlcom.Screen"
+	wlcomLegacyService = "com.kylin.Wlcom"
+	wlcomLegacyPath    = "/com/kylin/Wlcom/Output"
+	wlcomLegacyIface   = "com.kylin.Wlcom.Output"
+
+	// Keep the same 5% step as ChangeBrightness on X11.
+	wlcomBrightnessStep = 5
+)
+
+type wlcomOutput struct {
+	Name       string
+	Brightness int
+	Enabled    bool
+	Primary    bool
+}
+
+type wlcomOutputEntry struct {
+	Name   string
+	Config string
+}
+
+func isWaylandSession() bool {
+	if os.Getenv("XDG_SESSION_TYPE") == "wayland" {
+		return true
+	}
+	return os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("XDG_SESSION_TYPE") != "x11"
+}
+
+// listWlcomOutputs reads the compositor's outputs and their current brightness
+// percentage from flakewm.
+func listWlcomOutputs() ([]wlcomOutput, error) {
+	conn, err := dbus1.SessionBus()
+	if err != nil {
+		return nil, err
+	}
+
+	var entries []wlcomOutputEntry
+	err = conn.Object(wlcomLegacyService, wlcomLegacyPath).
+		Call(wlcomLegacyIface+".ListAllOutputs", 0).Store(&entries)
+	if err != nil {
+		return nil, err
+	}
+
+	var outputs []wlcomOutput
+	for _, entry := range entries {
+		var cfg struct {
+			Brightness int  `json:"brightness"`
+			Enabled    bool `json:"enabled"`
+			Primary    bool `json:"primary"`
+		}
+		if err := json.Unmarshal([]byte(entry.Config), &cfg); err != nil {
+			logger.Warningf("unmarshal flakewm output %q config failed: %v", entry.Name, err)
+			continue
+		}
+		outputs = append(outputs, wlcomOutput{
+			Name:       entry.Name,
+			Brightness: cfg.Brightness,
+			Enabled:    cfg.Enabled,
+			Primary:    cfg.Primary,
+		})
+	}
+	return outputs, nil
+}
+
+func setWlcomBrightness(name string, percent int) error {
+	conn, err := dbus1.SessionBus()
+	if err != nil {
+		return err
+	}
+	if percent < 0 {
+		percent = 0
+	} else if percent > 100 {
+		percent = 100
+	}
+	return conn.Object(wlcomScreenService, wlcomScreenPath).
+		Call(wlcomScreenIface+".SetScreenBrightness", 0, name, int32(percent)).Store()
+}
+
+// wlcomOutputForName maps a com.deepin.daemon.Display output name to a flakewm
+// output. X11 RandR names (e.g. XWAYLAND0) do not match flakewm DRM names
+// (e.g. eDP-1), so fall back to the primary output or positional mapping.
+func (dpy *Manager) wlcomOutputForName(name string, outputs []wlcomOutput) (wlcomOutput, bool) {
+	if len(outputs) == 0 {
+		return wlcomOutput{}, false
+	}
+	var primary wlcomOutput
+	for _, o := range outputs {
+		if o.Name == name {
+			return o, true
+		}
+		if o.Enabled && o.Primary && primary.Name == "" {
+			primary = o
+		}
+	}
+	if name == "" || (dpy != nil && name == dpy.Primary) {
+		if primary.Name != "" {
+			return primary, true
+		}
+		for _, o := range outputs {
+			if o.Enabled {
+				return o, true
+			}
+		}
+	}
+	if dpy != nil {
+		for i, info := range dpy.outputInfos {
+			if info.Name == name && i < len(outputs) {
+				return outputs[i], true
+			}
+		}
+	}
+	return wlcomOutput{}, false
+}
+
+// syncWlcomBrightness refreshes dpy.Brightness from flakewm so property readers
+// and OSD see the value actually applied by the compositor. Values are stored
+// under both flakewm output names and X11 RandR names because OSD looks up
+// Brightness[Primary].
+func (dpy *Manager) syncWlcomBrightness() error {
+	outputs, err := listWlcomOutputs()
+	if err != nil {
+		return err
+	}
+	dpy.brightnessMutex.Lock()
+	defer dpy.brightnessMutex.Unlock()
+	changed := false
+	update := func(name string, percent int) {
+		value := float64(percent) / 100.0
+		if dpy.Brightness[name] != value {
+			dpy.Brightness[name] = value
+			changed = true
+		}
+	}
+	for _, o := range outputs {
+		update(o.Name, o.Brightness)
+	}
+	for _, info := range dpy.outputInfos {
+		if o, ok := dpy.wlcomOutputForName(info.Name, outputs); ok {
+			update(info.Name, o.Brightness)
+		}
+	}
+	if changed {
+		dpy.notifyBrightnessChange()
+	}
+	return nil
+}
+
+func (dpy *Manager) changeWlcomBrightness(raised bool) error {
+	outputs, err := listWlcomOutputs()
+	if err != nil {
+		return err
+	}
+	step := -wlcomBrightnessStep
+	if raised {
+		step = wlcomBrightnessStep
+	}
+	for _, o := range outputs {
+		if !o.Enabled {
+			continue
+		}
+		value := o.Brightness + step
+		if err := setWlcomBrightness(o.Name, value); err != nil {
+			logger.Warningf("failed to set flakewm brightness for %s: %v", o.Name, err)
+		}
+	}
+	return dpy.syncWlcomBrightness()
+}
 
 type InvalidOutputNameError struct {
 	Name string
@@ -43,6 +217,14 @@ func (dpy *Manager) saveBrightness() {
 }
 
 func (dpy *Manager) ChangeBrightness(raised bool) {
+	if isWaylandSession() {
+		if err := dpy.changeWlcomBrightness(raised); err == nil {
+			dpy.saveBrightness()
+			return
+		}
+		logger.Debug("flakewm brightness bridge unavailable, falling back to X11 path")
+	}
+
 	var step float64 = 0.05
 	if !raised {
 		step = -step
@@ -116,6 +298,12 @@ func (dpy *Manager) getSavedBrightnessTable() (map[string]float64, error) {
 }
 
 func (dpy *Manager) initBrightness() {
+	if isWaylandSession() {
+		if err := dpy.syncWlcomBrightness(); err == nil {
+			return
+		}
+	}
+
 	brightnessTable, err := dpy.getSavedBrightnessTable()
 	if err != nil {
 		logger.Warning(err)
@@ -141,6 +329,32 @@ func (dpy *Manager) initBrightness() {
 }
 
 func (dpy *Manager) doSetBrightnessAux(fake bool, value float64, name string) error {
+	if isWaylandSession() {
+		if outputs, err := listWlcomOutputs(); err == nil {
+			o, ok := dpy.wlcomOutputForName(name, outputs)
+			if !ok {
+				// Unmapped X11 output: keep local state only, do not touch
+				// X11 RandR gamma or hardware backlight on Wayland.
+				dpy.Brightness[name] = value
+				dpy.notifyBrightnessChange()
+				return nil
+			}
+			if !fake {
+				if err := setWlcomBrightness(o.Name, int(math.Round(value*100))); err != nil {
+					logger.Warningf("failed to set flakewm brightness for %s: %v", o.Name, err)
+					return err
+				}
+			}
+			if dpy.Brightness[o.Name] == value && dpy.Brightness[name] == value {
+				return nil
+			}
+			dpy.Brightness[o.Name] = value
+			dpy.Brightness[name] = value
+			dpy.notifyBrightnessChange()
+			return nil
+		}
+	}
+
 	info := dpy.outputInfos.QueryByName(name)
 	if info.Name == "" {
 		return InvalidOutputNameError{name}

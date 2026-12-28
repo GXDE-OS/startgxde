@@ -70,6 +70,9 @@ func (dpy *Manager) SetAndSaveBrightness(name string, value float64) error {
 }
 
 func (dpy *Manager) GetBrightness() map[string]float64 {
+	if isWaylandSession() {
+		dpy.syncWlcomBrightness()
+	}
 	dpy.brightnessMutex.RLock()
 	defer dpy.brightnessMutex.RUnlock()
 	return dpy.Brightness
@@ -300,6 +303,10 @@ func (dpy *Manager) AssociateTouch(output, touch string) error {
 }
 
 func (dpy *Manager) RefreshBrightness() {
+	if isWaylandSession() {
+		dpy.syncWlcomBrightness()
+		return
+	}
 	dpy.brightnessMutex.Lock()
 	for k, v := range dpy.Brightness {
 		dpy.doSetBrightness(v, k)
