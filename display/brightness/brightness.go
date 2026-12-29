@@ -178,8 +178,49 @@ func getBacklightController(output randr.Output, conn *x.Conn) (*displayBl.Contr
 	if c := controllers.GetByEDID(edidProp.Value); c != nil {
 		return c, nil
 	}
+	// Some kernels (e.g. intel_backlight) do not expose device/edid, so EDID
+	// matching fails. Fall back to the single available controller.
+	if len(controllers) == 1 {
+		return controllers[0], nil
+	}
 
 	return nil, errNotFoundBacklightController
+}
+
+// GetBacklightControllers returns the display backlight controllers discovered
+// from /sys/class/backlight.
+func GetBacklightControllers() displayBl.Controllers {
+	return controllers
+}
+
+// SetHardwareBrightness writes the ratio to the kernel backlight through the
+// privileged backlight helper.
+func SetHardwareBrightness(controller *displayBl.Controller, value float64) error {
+	if controller == nil {
+		return errors.New("backlight controller is unavailable")
+	}
+	if helper == nil {
+		InitBacklightHelper()
+	}
+	if helper == nil {
+		return errors.New("backlight helper is unavailable")
+	}
+	if value < 0 {
+		value = 0
+	} else if value > 1 {
+		value = 1
+	}
+	br := int32(float64(controller.MaxBrightness) * value)
+	const backlightTypeDisplay = 1
+	return helper.SetBrightness(0, backlightTypeDisplay, controller.Name, br)
+}
+
+// GetHardwareBrightness returns the current kernel backlight ratio.
+func GetHardwareBrightness(controller *displayBl.Controller) (float64, error) {
+	if controller == nil {
+		return 0, errors.New("backlight controller is unavailable")
+	}
+	return _getBacklight(controller)
 }
 
 func setBacklight(value float64, output randr.Output, conn *x.Conn) error {
@@ -199,11 +240,7 @@ func getBacklight(output randr.Output, conn *x.Conn) (float64, error) {
 }
 
 func _setBacklight(value float64, controller *displayBl.Controller) error {
-	br := int32(float64(controller.MaxBrightness) * value)
-	const backlightTypeDisplay = 1
-	fmt.Printf("help set brightness %q max %v value %v br %v\n",
-		controller.Name, controller.MaxBrightness, value, br)
-	return helper.SetBrightness(0, backlightTypeDisplay, controller.Name, br)
+	return SetHardwareBrightness(controller, value)
 }
 
 func _getBacklight(controller *displayBl.Controller) (float64, error) {

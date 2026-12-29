@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 
+	displayBl "pkg.deepin.io/lib/backlight/display"
 	dbus1 "pkg.deepin.io/lib/dbus1"
 
 	"pkg.deepin.io/dde/startdde/display/brightness"
@@ -147,17 +148,98 @@ func (dpy *Manager) wlcomOutputForName(name string, outputs []wlcomOutput) (wlco
 	return wlcomOutput{}, false
 }
 
-// syncWlcomBrightness refreshes dpy.Brightness from flakewm so property readers
-// and OSD see the value actually applied by the compositor. Values are stored
-// under both flakewm output names and X11 RandR names because OSD looks up
-// Brightness[Primary].
+// hardwareBacklightController returns the kernel backlight controller to drive
+// on Wayland. Prefer firmware/ACPI backlight over raw when multiple exist.
+func hardwareBacklightController() *displayBl.Controller {
+	ctrls := brightness.GetBacklightControllers()
+	if len(ctrls) == 0 {
+		return nil
+	}
+	for _, c := range ctrls {
+		if c.Type == displayBl.ControllerTypeFirmware {
+			return c
+		}
+	}
+	return ctrls[0]
+}
+
+// resetWlcomSoftBrightness keeps flakewm's gamma brightness at 100% when the
+// kernel backlight is used, so the two do not multiply each other.
+func resetWlcomSoftBrightness(outputs []wlcomOutput) error {
+	for _, o := range outputs {
+		if o.Enabled && o.Brightness != 100 {
+			if err := setWlcomBrightness(o.Name, 100); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func setWlcomHardwareBrightness(outputs []wlcomOutput,
+	controller *displayBl.Controller, value float64) error {
+	if err := resetWlcomSoftBrightness(outputs); err != nil {
+		return err
+	}
+	return brightness.SetHardwareBrightness(controller, value)
+}
+
+func (dpy *Manager) updateWlcomBrightnessMap(percent int, names ...string) {
+	changed := false
+	value := float64(percent) / 100.0
+	update := func(name string) {
+		if name == "" || dpy.Brightness[name] == value {
+			return
+		}
+		dpy.Brightness[name] = value
+		changed = true
+	}
+	for _, name := range names {
+		update(name)
+	}
+	if changed {
+		dpy.notifyBrightnessChange()
+	}
+}
+
+// syncWlcomBrightness refreshes dpy.Brightness from the kernel backlight (when
+// available) or flakewm so property readers and OSD see the effective
+// brightness. Values are stored under both flakewm output names and X11 RandR
+// names because OSD looks up Brightness[Primary].
 func (dpy *Manager) syncWlcomBrightness() error {
 	outputs, err := listWlcomOutputs()
 	if err != nil {
 		return err
 	}
+	controller := hardwareBacklightController()
+	useHW := false
+	hwPercent := 0
+	if controller != nil {
+		if value, err := brightness.GetHardwareBrightness(controller); err == nil {
+			hwPercent = int(math.Round(value * 100))
+			if err := resetWlcomSoftBrightness(outputs); err == nil {
+				useHW = true
+				for i := range outputs {
+					outputs[i].Brightness = 100
+				}
+			} else {
+				logger.Warningf("failed to reset flakewm soft brightness: %v", err)
+			}
+		}
+	}
 	dpy.brightnessMutex.Lock()
 	defer dpy.brightnessMutex.Unlock()
+	if useHW {
+		names := []string{dpy.Primary}
+		for _, o := range outputs {
+			names = append(names, o.Name)
+		}
+		for _, info := range dpy.outputInfos {
+			names = append(names, info.Name)
+		}
+		dpy.updateWlcomBrightnessMap(hwPercent, names...)
+		return nil
+	}
 	changed := false
 	update := func(name string, percent int) {
 		value := float64(percent) / 100.0
@@ -188,6 +270,15 @@ func (dpy *Manager) changeWlcomBrightness(raised bool) error {
 	step := -wlcomBrightnessStep
 	if raised {
 		step = wlcomBrightnessStep
+	}
+	if controller := hardwareBacklightController(); controller != nil {
+		if value, err := brightness.GetHardwareBrightness(controller); err == nil {
+			target := value + float64(step)/100.0
+			if err := setWlcomHardwareBrightness(outputs, controller, target); err == nil {
+				return dpy.syncWlcomBrightness()
+			}
+			logger.Warning("failed to set hardware backlight, falling back to soft brightness")
+		}
 	}
 	for _, o := range outputs {
 		if !o.Enabled {
@@ -331,6 +422,24 @@ func (dpy *Manager) initBrightness() {
 func (dpy *Manager) doSetBrightnessAux(fake bool, value float64, name string) error {
 	if isWaylandSession() {
 		if outputs, err := listWlcomOutputs(); err == nil {
+			if controller := hardwareBacklightController(); controller != nil {
+				if fake {
+					dpy.updateWlcomBrightnessMap(int(math.Round(value*100)), name)
+					return nil
+				}
+				if err := setWlcomHardwareBrightness(outputs, controller, value); err == nil {
+					names := []string{name, dpy.Primary}
+					for _, o := range outputs {
+						names = append(names, o.Name)
+					}
+					for _, info := range dpy.outputInfos {
+						names = append(names, info.Name)
+					}
+					dpy.updateWlcomBrightnessMap(int(math.Round(value*100)), names...)
+					return nil
+				}
+				logger.Warning("failed to set hardware backlight, falling back to soft brightness")
+			}
 			o, ok := dpy.wlcomOutputForName(name, outputs)
 			if !ok {
 				// Unmapped X11 output: keep local state only, do not touch
