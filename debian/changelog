@@ -1,11 +1,12 @@
-startgxde (4.0.23) UNRELEASED; urgency=medium
+startgxde (4.0.24) UNRELEASED; urgency=medium
 
   * chore(debian): 取消 Recommends 中的 lightdm
   * chore(arch): 取消 optdepends 中的 lightdm
   * fix: 修复Wayland下无法正确修改屏幕硬件背光的问题
   * fix(display): 修复Wayland(flakewm)下无法正确调整屏幕亮度的问题
+  * fix(display): 修复亮度快捷键未遵循控制中心的最低亮度限制，可将硬件背光降至0%的问题
 
- -- gfdgd_xi <3025613752@qq.com>  Tue, 29 Dec 2026 08:28:25 +0800
+ -- gfdgd_xi <3025613752@qq.com>  Thu, 31 Dec 2026 09:20:31 +0800
 
 startgxde (4.0.21) unstable; urgency=medium
 
