@@ -20,10 +20,15 @@
 package display
 
 import (
+	"fmt"
+	"math"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 
 	. "github.com/smartystreets/goconvey/convey"
+	"pkg.deepin.io/lib/utils"
 )
 
 func TestMonitor(t *testing.T) {
@@ -127,4 +132,42 @@ func TestCalcRecommendedScaleFactor(t *testing.T) {
 		So(calcRecommendedScaleFactor(1920, 294), ShouldEqual, 1.5)
 		So(calcRecommendedScaleFactor(2160, 275), ShouldEqual, 1.75)
 	})
+}
+
+func TestClampBrightnessWithMin(t *testing.T) {
+	cases := []struct {
+		value, min, want float64
+	}{
+		{0.20 - 0.05, 0.2, 0.2},
+		{0.22 - 0.05, 0.2, 0.2},
+		{0.25 - 0.05, 0.2, 0.2},
+		{0.30 - 0.05, 0.2, 0.25},
+		{-0.05, 0.2, 0.2},
+		{1.05, 0.2, 1.0},
+		{0.05 - 0.05, 0, 0},
+		{0.05 - 0.05, 1.5, 0},
+		{0.05 - 0.05, -0.5, 0},
+	}
+	for _, c := range cases {
+		if got := clampBrightnessWithMin(c.value, c.min); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("clampBrightnessWithMin(%v, %v) = %v, want %v", c.value, c.min, got, c.want)
+		}
+	}
+}
+
+func TestMinimumBrightness(t *testing.T) {
+	if _, err := utils.CheckAndNewGSettings(controlCenterSchemaId); err != nil {
+		t.Skipf("schema %s unavailable: %v", controlCenterSchemaId, err)
+	}
+	out, err := exec.Command("gsettings", "get", controlCenterSchemaId, gsKeyBrightnessMinimum).Output()
+	if err != nil {
+		t.Fatalf("gsettings get failed: %v", err)
+	}
+	var want float64
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%f", &want); err != nil {
+		t.Fatalf("parse gsettings value %q failed: %v", strings.TrimSpace(string(out)), err)
+	}
+	if got := minimumBrightness(); math.Abs(got-want) > 1e-9 {
+		t.Errorf("minimumBrightness() = %v, want %v", got, want)
+	}
 }

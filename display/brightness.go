@@ -24,9 +24,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sync"
 
+	"pkg.deepin.io/gir/gio-2.0"
 	displayBl "pkg.deepin.io/lib/backlight/display"
 	dbus1 "pkg.deepin.io/lib/dbus1"
+	"pkg.deepin.io/lib/utils"
 
 	"pkg.deepin.io/dde/startdde/display/brightness"
 )
@@ -41,7 +44,49 @@ const (
 
 	// Keep the same 5% step as ChangeBrightness on X11.
 	wlcomBrightnessStep = 5
+
+	controlCenterSchemaId  = "com.deepin.dde.control-center"
+	gsKeyBrightnessMinimum = "brightness-minimum"
 )
+
+var (
+	controlCenterSettingsOnce sync.Once
+	controlCenterSettings     *gio.Settings
+)
+
+// minimumBrightness returns the control center's configurable brightness
+// lower bound as a ratio, shared by the sliders and the brightness keys.
+func minimumBrightness() float64 {
+	controlCenterSettingsOnce.Do(func() {
+		gs, err := utils.CheckAndNewGSettings(controlCenterSchemaId)
+		if err != nil {
+			logger.Warningf("get gsettings %s failed: %v", controlCenterSchemaId, err)
+			return
+		}
+		controlCenterSettings = gs
+	})
+	if controlCenterSettings == nil {
+		return 0
+	}
+	return controlCenterSettings.GetDouble(gsKeyBrightnessMinimum)
+}
+
+func clampBrightness(value float64) float64 {
+	return clampBrightnessWithMin(value, minimumBrightness())
+}
+
+func clampBrightnessWithMin(value, min float64) float64 {
+	if min < 0 || min > 1 {
+		min = 0
+	}
+	if value < min {
+		return min
+	}
+	if value > 1 {
+		return 1
+	}
+	return value
+}
 
 type wlcomOutput struct {
 	Name       string
@@ -273,7 +318,7 @@ func (dpy *Manager) changeWlcomBrightness(raised bool) error {
 	}
 	if controller := hardwareBacklightController(); controller != nil {
 		if value, err := brightness.GetHardwareBrightness(controller); err == nil {
-			target := value + float64(step)/100.0
+			target := clampBrightness(value + float64(step)/100.0)
 			if err := setWlcomHardwareBrightness(outputs, controller, target); err == nil {
 				return dpy.syncWlcomBrightness()
 			}
@@ -284,7 +329,7 @@ func (dpy *Manager) changeWlcomBrightness(raised bool) error {
 		if !o.Enabled {
 			continue
 		}
-		value := o.Brightness + step
+		value := int(math.Round(clampBrightness(float64(o.Brightness+step)/100.0) * 100))
 		if err := setWlcomBrightness(o.Name, value); err != nil {
 			logger.Warningf("failed to set flakewm brightness for %s: %v", o.Name, err)
 		}
@@ -353,13 +398,7 @@ func (dpy *Manager) ChangeBrightness(raised bool) {
 		}
 
 		if setBr {
-			br = v + step
-			if br > 1.0 {
-				br = 1.0
-			}
-			if br < 0.0 {
-				br = 0.0
-			}
+			br = clampBrightness(v + step)
 			logger.Debug("[changeBrightness] will set to:", info.Name, br)
 			dpy.brightnessMutex.Lock()
 			dpy.doSetBrightness(br, info.Name)
@@ -420,6 +459,9 @@ func (dpy *Manager) initBrightness() {
 }
 
 func (dpy *Manager) doSetBrightnessAux(fake bool, value float64, name string) error {
+	if !fake {
+		value = clampBrightness(value)
+	}
 	if isWaylandSession() {
 		if outputs, err := listWlcomOutputs(); err == nil {
 			if controller := hardwareBacklightController(); controller != nil {
