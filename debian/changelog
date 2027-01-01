@@ -1,3 +1,11 @@
+startgxde (4.0.25) UNRELEASED; urgency=medium
+
+  [ shenmo ]
+  * fix(display): 亮度调节写入硬件背光前对目标亮度四舍五入，修复在 15 级背光
+    设备上按亮度增加键时亮度无变化的问题
+
+ -- shenmo <shenmo@spark-app.store>  Fri, 01 Jan 2027 11:20:42 +0800
+
 startgxde (4.0.24) UNRELEASED; urgency=medium
 
   * chore(debian): 取消 Recommends 中的 lightdm
