@@ -22,6 +22,7 @@ package brightness
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/linuxdeepin/go-dbus-factory/com.deepin.daemon.helper.backlight"
 	"github.com/linuxdeepin/go-x11-client"
@@ -210,7 +211,7 @@ func SetHardwareBrightness(controller *displayBl.Controller, value float64) erro
 	} else if value > 1 {
 		value = 1
 	}
-	br := int32(float64(controller.MaxBrightness) * value)
+	br := int32(math.Round(float64(controller.MaxBrightness) * value))
 	const backlightTypeDisplay = 1
 	return helper.SetBrightness(0, backlightTypeDisplay, controller.Name, br)
 }
