@@ -1,3 +1,11 @@
+startgxde (4.0.26) UNRELEASED; urgency=medium
+
+  [ shenmo ]
+  * fix(startmanager): 系统 D-Bus 不可用时跳过 daemonApps 初始化，避免
+    后续 MarkLaunched() 触发空指针 panic
+
+ -- shenmo <shenmo@spark-app.store>  Sat, 02 Jan 2027 12:03:25 +0800
+
 startgxde (4.0.25) UNRELEASED; urgency=medium
 
   [ shenmo ]
