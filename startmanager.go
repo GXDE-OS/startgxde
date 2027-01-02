@@ -167,9 +167,9 @@ func newStartManager(conn *x.Conn) *StartManager {
 	sysBus, err := dbus1.SystemBus()
 	if err != nil {
 		logger.Warning(err)
+	} else {
+		m.daemonApps = daemonApps.NewApps(sysBus)
 	}
-
-	m.daemonApps = daemonApps.NewApps(sysBus)
 	return m
 }
 
